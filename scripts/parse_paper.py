@@ -49,14 +49,24 @@ def extract_text_fitz(pdf):
     return "\n".join(parts)
 
 
-def extract_text(pdf):
-    txt = extract_text_pdftotext(pdf)
+def extract_text(path):
+    ext = os.path.splitext(path)[1].lower()
+    if ext in (".md", ".txt", ".text"):
+        for enc in ("utf-8-sig", "utf-8", "latin-1"):
+            try:
+                with open(path, "r", encoding=enc) as f:
+                    txt = f.read()
+                if txt.strip():
+                    return txt, "plain:" + enc
+            except (UnicodeDecodeError, LookupError):
+                continue
+    txt = extract_text_pdftotext(path)
     method = "pdftotext"
     if txt is None:
-        txt = extract_text_fitz(pdf)
+        txt = extract_text_fitz(path)
         method = "fitz"
     if txt is None or not txt.strip():
-        raise RuntimeError("could not extract text from %s" % pdf)
+        raise RuntimeError("could not extract text from %s" % path)
     return txt, method
 
 
