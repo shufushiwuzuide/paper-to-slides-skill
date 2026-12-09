@@ -47,10 +47,10 @@ def main():
         errors.append("missing deck title")
     goal = m.get("goal")
     if not (isinstance(goal, dict) and goal.get("statement")):
-        errors.append("missing checkable report goal (goal.statement)")
+        warnings.append("goal.statement not filled (recommended for audience-bound talks)")
     audience = m.get("audience")
     if not (isinstance(audience, dict) and audience.get("type")):
-        errors.append("missing audience type (audience.type)")
+        warnings.append("audience.type not filled (recommended for audience-bound talks)")
     arc = m.get("narrative_arc")
     if arc is not None and (not isinstance(arc, list) or not arc):
         errors.append("narrative_arc must be a non-empty list when present")
