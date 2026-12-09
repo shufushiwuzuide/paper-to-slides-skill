@@ -1,0 +1,85 @@
+{
+  "_note": "ILLUSTRATIVE EXAMPLE ONLY. Synthetic interface fixture; not a real case answer. All numbers are placeholders bound to this fixture and must be replaced by verbatim strings from the actual paper.",
+  "schema": "source-bound-academic-presentation/1.0",
+  "title": "Example study (title from paper)",
+  "goal": {
+    "statement": "Make the review committee accept the method's novelty while accepting its stated boundary.",
+    "checkable": ["reviewers can restate how the method differs from the closest baseline", "the descriptive comparison is not read as a causal claim"],
+    "conclusion_strength": "balanced"
+  },
+  "audience": {
+    "type": "review",
+    "prior_knowledge": "domain reviewers familiar with the baseline",
+    "concerns": ["evidence strength", "controls", "limitations"],
+    "likely_questions": ["how many replicates?", "what is the baseline?", "does this generalize in vivo?"],
+    "background_proportion": 0.15,
+    "term_explanation_scope": "moderate",
+    "evidence_depth": "deep"
+  },
+  "narrative_arc": ["title", "context", "question", "method", "results", "limitations", "takeaway"],
+  "duration_minutes": 12,
+  "paper_citation": "example paper citation",
+  "paper_citation_evidence": {"quote": "Example paper title line", "locator": "title line", "source": "paper.pdf"},
+  "template_path": null,
+  "constraints": {"max_slides": 12},
+  "qa_appendix": [
+    {"qid": "QA1", "kind": "limitation", "question": "Does this imply in-vivo efficacy?", "answer": "No; the source explicitly bounds the comparison to in-vitro records.", "evidence": {"quote": "verbatim limitation sentence", "locator": "Limitations", "source": "paper.pdf"}, "backup_page": "s06"}
+  ],
+  "slides": [
+    {
+      "id": "s01",
+      "role": "title",
+      "template_layout": "Title Slide",
+      "title": "Example study",
+      "claim": "The work studies whether X improves Y.",
+      "evidence_id": "P1",
+      "evidence_strength": "moderate",
+      "claim_evidence": {"quote": "verbatim title/abstract fragment", "locator": "Title", "source": "paper.pdf"},
+      "claims": [],
+      "notes": {
+        "transition": "Introduce the work and its framing in one sentence, then state what the talk will and will not cover.",
+        "limits": "Do not present the framing as a finding."
+      }
+    },
+    {
+      "id": "s02",
+      "role": "problem",
+      "template_layout": "Title and Content",
+      "title": "Research gap",
+      "claim": "The paper asks whether intervention X improves outcome Y.",
+      "evidence_id": "P2",
+      "evidence_strength": "strong",
+      "claim_evidence": {"quote": "verbatim research-question sentence", "locator": "Introduction, final paragraph", "source": "paper.pdf"},
+      "claims": [
+        {"eid": "E2", "kind": "qualitative", "text": "Prior work leaves gap G unresolved.", "evidence_strength": "strong", "evidence": {"quote": "verbatim gap sentence", "locator": "Introduction", "source": "paper.pdf"}}
+      ],
+      "qa": [
+        {"qid": "Q2", "kind": "impact", "question": "Why is this gap important?", "answer": "The gap blocks the comparison the audience cares about; cite the prior-work sentence.", "evidence": {"quote": "verbatim gap sentence", "locator": "Introduction", "source": "paper.pdf"}, "backup_page": "s02"}
+      ],
+      "notes": {
+        "transition": "Move from why the topic matters to the specific question the paper can answer.",
+        "emphasis": "Keep the scope boundary explicit."
+      }
+    },
+    {
+      "id": "s03",
+      "role": "results",
+      "template_layout": "Title and Content",
+      "title": "Main result",
+      "claim": "Intervention X increased Y by 2.0 a.u.",
+      "evidence_id": "P3",
+      "evidence_strength": "moderate",
+      "claim_evidence": {"quote": "verbatim result sentence", "locator": "Results, sentence 1", "source": "paper.pdf"},
+      "claims": [
+        {"eid": "E3", "kind": "quantitative", "label": "Y (intervention X)", "value": 2.0, "display": "2.0", "unit": "a.u.", "evidence_strength": "moderate", "evidence": {"quote": "X | 2.0", "locator": "Results table, X row", "source": "paper.pdf"}}
+      ],
+      "qa": [
+        {"qid": "Q3", "kind": "data", "question": "How many replicates?", "answer": "The source supplies no replication count; do not invent error bars.", "evidence": {"quote": "verbatim limitation sentence", "locator": "Limitations", "source": "paper.pdf"}, "backup_page": "s06"}
+      ],
+      "notes": {
+        "transition": "Read the conditions first, then the central number, then move to the figure.",
+        "backup": "If asked about error bars, point to the limitation page rather than implying bars that were not supplied."
+      }
+    }
+  ]
+}
