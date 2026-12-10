@@ -76,9 +76,15 @@ python3 "$SKILL/scripts/run_deck.py" --model /app/work/deck-model.json \
   --template <模板pptx 或起始deck路径> --out /app/output --work /app/work
 ```
 
-`run_deck.py` 自动完成：check → build（缺 python-pptx 时退回最小可用 PPTX）→ verify → render（缺
-soffice 时记 limitation）→ write_result。产物在 `/app/output`：`presentation.pptx`、
-`slide_manifest.json`、`verification.json`、`rendered/`（PDF+PNG，若可渲染）、`result.json`。
+`run_deck.py` 自动完成：check → build/edit → verify → evidence → render → write_result →
+check_result。产物在 `/app/output`：`presentation.pptx`、`slide_manifest.json`、`verification.json`、
+`evidence-map.{json,md}`、`speaker-notes.md`、`rendered/`（PDF+PNG，若可渲染）、`result.json`。
+build 优先用 `python-pptx==1.0.2`（含 Pillow）填模板占位符；缺依赖时退回最小可用 PPTX 并记
+limitation。渲染用真实 soffice/LibreOffice headless（缺时记 limitation、status=partial，不伪造 PDF）。
+
+- **编辑/适配已有 deck**：写 `/app/work/edits.json`（ops: retitle/set_text/set_notes/replace_image/
+  add_evidence_footer，每条带 reason 与证据），用
+  `run_deck.py --start <起始deck> --plan /app/work/edits.json ...`；原 deck 不覆盖、不改动未指向的页。
 
 ### Step 4 — 复核并修正
 
