@@ -71,7 +71,19 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     report = {"deck": args.deck, "status": "ok", "warnings": [], "previews": []}
 
-    soffice = which("soffice") or which("libreoffice")
+    soffice = None
+    env_path = os.getenv("SOFFICE_PATH")
+    if env_path and os.path.isfile(env_path):
+        soffice = env_path
+    if not soffice:
+        soffice = which("soffice") or which("libreoffice")
+    if not soffice:
+        for cand in ("/usr/bin/libreoffice", "/usr/bin/soffice",
+                     "/opt/libreoffice/program/soffice",
+                     r"C:\Program Files\LibreOffice\program\soffice.exe"):
+            if os.path.isfile(cand):
+                soffice = cand
+                break
     if not soffice:
         report["status"] = "failed"
         report["error"] = "soffice/LibreOffice not found; cannot export PDF"
