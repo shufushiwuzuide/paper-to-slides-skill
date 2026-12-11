@@ -11,11 +11,19 @@
   `evidence_map.json`、`inheritance_report.json`、`audit_report.json`、`build_report.json`、
   `version_log.json`、`case_probe.json`、`deviation_report.md`。
 
-## 2. 7 点审计门（audit_render.py）
+## 2. 审计门（audit_render.py，13 项检查，逐项落盘）
 
-① 页数/时长预算；② 模板完整（master/版式/页脚保留）；③ 越界与重叠几何；
-④ 可读性/密度/断言式标题；⑤ 数值与证据保真；⑥ 备注反重复；⑦ 渲染与字体安全。
-`fail` 或可行动的 `warn` 都要回 `slide_plan.json` 修，重跑 build 并记 `revision_log`。
+① 页数预算 `page_budget`、页数与计划一致 `slide_count_matches_plan`；
+② 模板完整性 `template_layout_inherited`（每页版式属于该模板）+ `template_masters_preserved`；
+③ 几何 `geometry_bounds`（形状不得出画布）+ `geometry_no_title_overlap`（标题与正文不重叠）；
+④ 可读性密度 `density_readable`（单页要点 ≤6、单条 ≤90 字、标题 ≤70 字，超限为 warn）；
+⑤ 证据保真：`verify_evidence`（引用页码存在 + 原文短引真的在论文里）与 `verify_deck`（读回 PPTX
+   逐页核对标题/要点/备注/独立数字）；
+⑥ 备注反重复：`verify_deck.notes_not_verbatim`（备注不得复述标题或复读全部要点）；
+⑦ 渲染安全：`render_pdf`、`render_pngs`、`pdf_page_count`（页数从真实 PDF 读回）+ 字体审计
+   （`template_inspect.font_audit` 读主题真实字体并报告本机缺失）。
+
+`fail` 必须回 `slide_plan.json` 修后重跑；`warn` 记入 `result.json.uncertainty`。
 **技术文件检查通过 ≠ 汇报科学质量**，最终正确性由评审对照论文判断。
 
 ## 3. 渲染兜底
