@@ -82,6 +82,8 @@ def main():
     ap.add_argument("--toolchain", default=None,
                     help="ingest/toolchain_report.json; records the tools actually used")
     ap.add_argument("--time-budget", default=None, help="audit_report.json for pacing notes")
+    ap.add_argument("--paper", default=None, help="the paper file the deck was built from")
+    ap.add_argument("--template", default=None, help="the .pptx template the deck inherits")
     ap.add_argument("--overrides", default=None,
                     help="JSON file with extra contract field values")
     args = ap.parse_args()
@@ -170,11 +172,19 @@ def main():
             result[k] = None
             null_reasons[k] = "not a standard artifact field; fill from review if the case requires it"
 
-    # sources = paper/template/case hashes
+    # sources = paper / template / case hashes (the inputs a reviewer must be able to match)
     srcs = [{"kind": "case", "path": os.path.abspath(args.case), "sha256": sha256(args.case)}]
-    for kind, p in (("pptx", args.pptx), ("pdf", args.pdf)):
-        if p and os.path.isfile(p):
-            srcs.append({"kind": kind, "path": os.path.abspath(p), "sha256": sha256(p)})
+    for kind, p in (("paper", args.paper), ("template", args.template),
+                    ("pptx", args.pptx), ("pdf", args.pdf),
+                    ("plan", args.plan), ("evidence_map", args.evidence_map)):
+        if not p:
+            continue
+        if not os.path.isfile(p):
+            result.setdefault("uncertainty", []).append(
+                {"item": "source_missing", "reason": f"{kind} not found at {p}"})
+            srcs.append({"kind": kind, "path": os.path.abspath(p), "sha256": None})
+            continue
+        srcs.append({"kind": kind, "path": os.path.abspath(p), "sha256": sha256(p)})
     result["sources"] = srcs
     result["uncertainty"] = []
     if input_problem:
