@@ -38,6 +38,7 @@ CANDIDATES = {
 }
 
 # absolute locations worth probing when a tool is not on PATH
+# entries may contain Windows environment variables; they are expanded at probe time
 FALLBACK_PATHS = {
     "text": ("/usr/bin/pdftotext", "/usr/local/bin/pdftotext"),
     "render": (
@@ -45,8 +46,9 @@ FALLBACK_PATHS = {
         "/usr/lib/libreoffice/program/soffice", "/opt/libreoffice/program/soffice",
         "/opt/office-renderer/office-renderer", "/opt/office-renderer/bin/render",
         "/usr/local/bin/office-renderer",
-        r"C:\Program Files\LibreOffice\program\soffice.exe",
-        r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+        r"%PROGRAMFILES%\LibreOffice\program\soffice.exe",
+        r"%PROGRAMFILES(X86)%\LibreOffice\program\soffice.exe",
+        r"%LOCALAPPDATA%\Programs\LibreOffice\program\soffice.exe",
     ),
     "png": (
         "/usr/bin/pdftoppm", "/usr/local/bin/pdftoppm",
@@ -125,8 +127,9 @@ def probe(job):
             kind = "platform" if n in platforms else "binary"
             return {"kind": kind, "name": n, "path": p}
 
-    # 3) known absolute locations
+    # 3) known absolute locations (Windows env vars expanded)
     for p in FALLBACK_PATHS.get(job, ()):
+        p = os.path.expandvars(p)
         if os.path.isfile(p):
             return {"kind": "binary", "name": os.path.basename(p), "path": p}
 
@@ -236,6 +239,17 @@ def render_pdf(pptx, out_dir):
             run([tc["path"], pptx, expected], timeout=300)
         if os.path.isfile(expected) and os.path.getsize(expected) > 0:
             return expected, name, None
+        # LibreOffice launcher can hang while the real binary works; try the sibling
+        if name.lower().startswith("soffice"):
+            sibling = os.path.join(os.path.dirname(tc["path"]), "soffice.bin")
+            if os.path.isfile(sibling):
+                prof = os.path.join(out_dir, "_lo_profile")
+                os.makedirs(prof, exist_ok=True)
+                prof_url = "file:///" + prof.replace("\\", "/").lstrip("/")
+                run([sibling, f"-env:UserInstallation={prof_url}", "--headless", "--norestore",
+                     "--convert-to", "pdf", "--outdir", out_dir, pptx], timeout=300)
+                if os.path.isfile(expected) and os.path.getsize(expected) > 0:
+                    return expected, "soffice.bin", None
         fallback_reason = f"{name}_failed"
     else:
         fallback_reason = "no_render_tool"
