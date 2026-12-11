@@ -35,6 +35,98 @@ def pdf_page_count(pdf):
     return None, None
 
 
+def _overlap_ratio(a, b):
+    """Intersection area as a fraction of the smaller shape's area."""
+    ax0, ay0, ax1, ay1 = a
+    bx0, by0, bx1, by1 = b
+    ix = max(0, min(ax1, bx1) - max(ax0, bx0))
+    iy = max(0, min(ay1, by1) - max(ay0, by0))
+    inter = ix * iy
+    amin = max(1, (ax1 - ax0) * (ay1 - ay0))
+    bmin = max(1, (bx1 - bx0) * (by1 - by0))
+    return inter / min(amin, bmin)
+
+
+def check_geometry(prs, tol=0.35):
+    """Every shape inside the slide, and the title must not sit on top of the body."""
+    sw, sh = prs.slide_width, prs.slide_height
+    out_of_bounds, overlaps = [], []
+    for i, slide in enumerate(prs.slides, 1):
+        boxes = []
+        for sh_shape in slide.shapes:
+            try:
+                if sh_shape.left is None or sh_shape.top is None:
+                    continue
+                x0, y0 = sh_shape.left, sh_shape.top
+                x1, y1 = x0 + (sh_shape.width or 0), y0 + (sh_shape.height or 0)
+            except Exception:
+                continue
+            # allow a 2% bleed for template decorations
+            if x0 < -sw * 0.02 or y0 < -sh * 0.02 or x1 > sw * 1.02 or y1 > sh * 1.02:
+                out_of_bounds.append({"slide": i, "shape": sh_shape.name,
+                                      "box": [round(v / 914400, 2) for v in (x0, y0, x1, y1)]})
+            boxes.append((sh_shape, (x0, y0, x1, y1)))
+        # title vs body collision
+        title_el = None
+        try:
+            if slide.shapes.title is not None:
+                title_el = slide.shapes.title._element
+        except Exception:
+            title_el = None
+        if title_el is not None:
+            tbox = next((b for s2, b in boxes if s2._element is title_el), None)
+            if tbox:
+                for s2, b in boxes:
+                    if s2._element is title_el:
+                        continue
+                    if not getattr(s2, "has_text_frame", False):
+                        continue
+                    if not s2.text_frame.text.strip():
+                        continue
+                    r = _overlap_ratio(tbox, b)
+                    if r > tol:
+                        overlaps.append({"slide": i, "title_overlaps": s2.name,
+                                         "ratio": round(r, 2)})
+    return out_of_bounds, overlaps
+
+
+def check_template_integrity(prs, template_path):
+    """Slides must inherit a layout that belongs to this template's masters, and the
+    template's masters must survive (a deck rebuilt from blank pages would fail)."""
+    if not template_path or not os.path.isfile(template_path):
+        return {"checked": False, "reason": "no template given"}
+    from pptx import Presentation
+    tpl = Presentation(template_path)
+    tpl_layout_ids = set()
+    for m in tpl.slide_masters:
+        for lay in m.slide_layouts:
+            tpl_layout_ids.add(lay.name)
+    used, missing = [], []
+    for i, slide in enumerate(prs.slides, 1):
+        name = slide.slide_layout.name if slide.slide_layout is not None else None
+        used.append(name)
+        if name not in tpl_layout_ids:
+            missing.append({"slide": i, "layout": name})
+    masters_kept = len(prs.slide_masters) == len(tpl.slide_masters)
+    return {"checked": True, "layout_missing": missing, "masters_kept": masters_kept,
+            "layouts_used": sorted(set(x for x in used if x))}
+
+
+def check_density(slides, max_bullets=6, max_bullet_chars=90, max_title_chars=70):
+    issues = []
+    for i, s in enumerate(slides, 1):
+        bullets = s.get("bullets") or []
+        if len(bullets) > max_bullets:
+            issues.append({"slide": i, "bullet_count": len(bullets)})
+        for b in bullets:
+            if len(b) > max_bullet_chars:
+                issues.append({"slide": i, "bullet_chars": len(b), "text": b[:40]})
+        title = s.get("title") or ""
+        if len(title) > max_title_chars:
+            issues.append({"slide": i, "title_chars": len(title)})
+    return issues
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--pptx", required=True)
@@ -42,6 +134,8 @@ def main():
     ap.add_argument("--plan", default=None)
     ap.add_argument("--evidence-map", default=None)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--template", default=None, help="template the deck must inherit from")
+    ap.add_argument("--expected-slides", type=int, default=None)
     ap.add_argument("--time-tolerance", type=float, default=0.25,
                     help="allowed relative deviation between note pacing and duration")
     args = ap.parse_args()
@@ -107,6 +201,28 @@ def main():
     chk("evidence_map", args.evidence_map is None or os.path.isfile(args.evidence_map),
         "evidence_map.json present")
 
+    # gate 3: geometry (out of bounds / title-body collision)
+    oob, overlaps = check_geometry(prs)
+    chk("geometry_bounds", not oob, f"{len(oob)} shapes outside the slide: {oob[:3]}")
+    chk("geometry_no_title_overlap", not overlaps,
+        f"title collides with body text on: {overlaps[:3]}")
+
+    # gate 2: template integrity (layout inheritance + masters preserved)
+    tinfo = check_template_integrity(prs, args.template)
+    if tinfo.get("checked"):
+        chk("template_layout_inherited", not tinfo["layout_missing"],
+            f"layouts not in template: {tinfo['layout_missing'][:3]}")
+        chk("template_masters_preserved", tinfo["masters_kept"],
+            f"masters kept={tinfo['masters_kept']}")
+
+    # gate 4: readability / density
+    dense = check_density(slides)
+    chk("density_readable", not dense, f"over-dense slides: {dense[:3]}", warn_only=True)
+
+    if args.expected_slides is not None:
+        chk("slide_count_matches_plan", n_slides == args.expected_slides,
+            f"{n_slides} slides vs expected {args.expected_slides}")
+
     report = {
         "status": "fail" if fails else ("pass_with_warnings" if warns else "pass"),
         "fail_count": len(fails),
@@ -119,6 +235,10 @@ def main():
         "pdf": pdf,
         "pngs": pngs,
         "notes_total_seconds": total_sec,
+        "template": tinfo,
+        "geometry_out_of_bounds": oob,
+        "geometry_overlaps": overlaps,
+        "density_issues": dense,
         "checks": checks,
         "fails": fails,
         "warns": warns,
