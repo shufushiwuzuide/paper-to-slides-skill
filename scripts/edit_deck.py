@@ -167,10 +167,40 @@ def main():
 
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     prs.save(args.out)
+
+    # read the edited file back: an op that did not land is a failure, not a success
+    readback = []
+    try:
+        from pptx import Presentation as _P
+        check = _P(args.out)
+        deck_text = []
+        for sl in check.slides:
+            parts = [sh.text_frame.text for sh in sl.shapes
+                     if getattr(sh, "has_text_frame", False)]
+            try:
+                if sl.has_notes_slide:
+                    parts.append(sl.notes_slide.notes_text_frame.text)
+            except Exception:
+                pass
+            deck_text.append("\n".join(parts))
+        for e in log:
+            if e.get("error") or not isinstance(e.get("after"), str) or not e["after"].strip():
+                continue
+            idx2 = e.get("slide")
+            probe = e["after"].strip().replace("• ", "")[:24]
+            landed = isinstance(idx2, int) and 0 <= idx2 < len(deck_text) and probe in deck_text[idx2]
+            readback.append({"op": e["op"], "slide": idx2, "landed": landed})
+        not_landed = [r for r in readback if not r["landed"]]
+        if not_landed:
+            failures.append({"op": "readback", "error": f"{len(not_landed)} ops did not land",
+                             "detail": not_landed[:5]})
+    except Exception as e:  # noqa: BLE001
+        readback.append({"error": f"{type(e).__name__}: {e}"})
+
     report = {"status": "fail" if failures else "ok",
               "original_sha256": orig_hash, "output": os.path.abspath(args.out),
               "op_count": len(ops), "failure_count": len(failures),
-              "ops": log, "failures": failures}
+              "readback": readback, "ops": log, "failures": failures}
     if args.report:
         with open(args.report, "w", encoding="utf-8") as f:
             json.dump(report, f, ensure_ascii=False, indent=2)
