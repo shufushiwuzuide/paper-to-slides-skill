@@ -31,8 +31,9 @@
    手工排版型克隆模板自带页的形状树只换文字（保留校徽/色块/装饰），含图页按 44:56 切分；
    建册前先 `verify_evidence` 逐条核对引用页码存在、原文短引确实在论文文本中出现，
    建册后 `verify_deck` 把 PPTX **读回来**逐页核对标题/要点/备注/逐字数字确实落地；
-4. `audit_render`：用 office-renderer 出 PDF、pdftoppm 出逐页 PNG，跑 7 点审计
-   （页数时长/模板完整/越界重叠/密度/证据保真/备注反重复/渲染字体安全）；
+4. `audit_render`：用 office-renderer 出 PDF、pdftoppm 出逐页 PNG，跑 13 项审计
+   （页数/页数与计划一致/模板版式继承/母版保留/越界/标题重叠/密度/证据保真/备注反重复/
+   真实 PDF/逐页 PNG/PDF 页数一致/时长配速）；
 5. `pack_result`：组装含 `case_id`、`output_contract` 全部字段、诚实 `status`、
    `sources`、`uncertainty`、`change_records` 的 `result.json`。
 
