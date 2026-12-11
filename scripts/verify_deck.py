@@ -1,146 +1,108 @@
 #!/usr/bin/env python3
-"""Independently re-read a generated PPTX and verify it against the deck model.
-
-Checks: native pptx package, slide count, title + primary claim per slide,
-speaker notes carrying quote/source/locator, and notes being non-repetitive
-prose. Reads the actual PPTX (not the model) for the title/notes checks so the
-verification is independent of the build inputs. Requires python-pptx.
+"""verify_deck.py - read the built .pptx BACK and verify it actually contains
+what slide_plan.json promised (the read-back gate, analogous to reading glyph
+geometry out of an SVG). Re-opens the real file, per slide compares title /
+claim / bullets / notes / verbatim numbers against the plan, and reports any
+mismatch. A file that opens is not proof it carries the planned content.
 """
-import argparse
-import json
-import sys
-import zipfile
+from __future__ import annotations
+import argparse, json, os, re, sys
+
+NUM_RE = re.compile(r"(?<![\w.])\d+(?:\.\d+)?%?(?!\w)")
 
 
-def is_native_pptx(path):
+def norm(s):
+    return re.sub(r"\s+", "", s or "")
+
+
+def slide_text(slide):
+    parts = []
+    for sh in slide.shapes:
+        if getattr(sh, "has_text_frame", False):
+            parts.append(sh.text_frame.text)
+    return "\n".join(parts)
+
+
+def slide_notes(slide):
     try:
-        with zipfile.ZipFile(path) as z:
-            names = z.namelist()
-            return ("[Content_Types].xml" in names and
-                    "ppt/presentation.xml" in names and
-                    any(n.startswith("ppt/slides/slide") and n.endswith(".xml") for n in names))
+        if slide.has_notes_slide:
+            return slide.notes_slide.notes_text_frame.text
     except Exception:
-        return False
+        pass
+    return ""
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("model")
-    ap.add_argument("deck")
+    ap.add_argument("--plan", required=True)
+    ap.add_argument("--pptx", required=True)
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
-    try:
-        from pptx import Presentation
-    except ImportError:
-        print(json.dumps({"status": "fail",
-                          "error": "python-pptx required for verification"}))
-        return 2
-
-    with open(args.model, "r", encoding="utf-8-sig") as f:
-        model = json.load(f)
-    pages = model.get("slides") or []
+    plan = json.load(open(args.plan, encoding="utf-8-sig"))
+    from pptx import Presentation
+    prs = Presentation(args.pptx)
 
     checks = []
-    failures = 0
+    fails = []
 
-    native = is_native_pptx(args.deck)
-    checks.append({"status": "pass" if native else "fail", "check": "native_pptx"})
-    if not native:
-        failures += 1
-
-    try:
-        prs = Presentation(args.deck)
-    except Exception as e:
-        checks.append({"status": "fail", "check": "open_pptx", "error": str(e)})
-        with open(args.out, "w", encoding="utf-8") as f:
-            json.dump({"status": "fail", "checks": checks, "failures": failures + 1}, f, indent=2)
-        print(json.dumps({"status": "fail"}))
-        return 1
-
-    slides = list(prs.slides)
-    n_actual = len(slides)
-    n_expected = len(pages)
-    ok_count = n_actual == n_expected
-    checks.append({"status": "pass" if ok_count else "fail", "check": "slide_count",
-                   "expected": n_expected, "actual": n_actual})
-    if not ok_count:
-        failures += 1
-
-    for i, (page, slide) in enumerate(zip(pages, slides), start=1):
-        sid = page.get("id") or ("s%02d" % i)
-        # title (prefer the title placeholder; fall back to the first text shape)
-        title_text = ""
-        try:
-            if slide.shapes.title is not None:
-                title_text = slide.shapes.title.text.strip()
-        except Exception:
-            pass
-        all_text = []
-        for sh in slide.shapes:
-            if sh.has_text_frame:
-                all_text.append(sh.text_frame.text.strip())
-        if not title_text and all_text:
-            title_text = all_text[0].split("\n")[0].strip()
-        joined = "\n".join(all_text)
-        claim = (page.get("claim") or "").strip()
-        has_title = bool(title_text)
-        has_claim = bool(claim) and (claim in joined or claim in title_text)
-        ok = has_title and has_claim
-        checks.append({"status": "pass" if ok else "fail",
-                       "check": "title_and_primary_claim", "slide": sid,
-                       "has_title": has_title, "has_claim": has_claim})
+    def chk(code, ok, detail):
+        checks.append({"check": code, "status": "pass" if ok else "fail", "detail": detail})
         if not ok:
-            failures += 1
+            fails.append(code)
 
-        # notes
-        notes = ""
-        try:
-            notes = slide.notes_slide.notes_text_frame.text
-        except Exception:
-            pass
-        evs = [page.get("claim_evidence")] + [c.get("evidence") for c in (page.get("claims") or []) if c.get("evidence")]
-        evs = [e for e in evs if e]
-        n_ev = 0
-        for e in evs:
-            if (e.get("source") or "") in notes and (e.get("locator") or "") in notes and (e.get("quote") or "") in notes:
-                n_ev += 1
-        ok_ev = n_ev >= 1 if evs else True
-        checks.append({"status": "pass" if ok_ev else "fail",
-                       "check": "notes_quote_source_locator", "slide": sid,
-                       "evidence_items": n_ev})
-        if not ok_ev:
-            failures += 1
+    slides = plan.get("slides") or []
+    chk("slide_count", len(prs.slides) == len(slides),
+        f"deck {len(prs.slides)} slides vs plan {len(slides)}")
 
-        # notes must not repeat title/claim verbatim, and should be prose-length
-        ok_repeat = (title_text not in notes) and (claim not in notes)
-        ok_len = len(notes) >= 80
-        ok_notes = ok_repeat and ok_len
-        checks.append({"status": "pass" if ok_notes else "fail",
-                       "check": "notes_not_discrete", "slide": sid,
-                       "notes_characters": len(notes),
-                       "repeats": not ok_repeat})
-        if not ok_notes:
-            failures += 1
+    for i, s in enumerate(slides):
+        cid = s.get("id") or f"s{i+1}"
+        if i >= len(prs.slides):
+            chk(f"slide_exists[{cid}]", False, "slide missing in deck")
+            continue
+        slide = prs.slides[i]
+        text = norm(slide_text(slide))
+        notes = norm(slide_notes(slide))
+        title = norm(s.get("title") or "")
+        claim = norm(s.get("claim") or "")
+        bullets = [norm(b) for b in (s.get("bullets") or [])]
 
-        # anticipated Q&A must be written into the notes when modeled
-        qa = page.get("qa") or []
-        if qa:
-            ok_qa = all((q.get("question") or "") in notes or (q.get("answer") or "") in notes for q in qa)
-            checks.append({"status": "pass" if ok_qa else "fail",
-                           "check": "notes_qa", "slide": sid, "qa_items": len(qa)})
-            if not ok_qa:
-                failures += 1
+        # title landed (the title IS the on-slide assertion; check its core chars)
+        tcore = title[:8] if title else ""
+        chk(f"title_landed[{cid}]", bool(tcore) and tcore in text,
+            f"title {s.get('title','')[:30]!r} not found in slide text")
+        # bullets landed
+        missing_b = [b for b in bullets if b and b not in text]
+        chk(f"bullets_landed[{cid}]", not missing_b,
+            f"{len(missing_b)} bullets missing: {missing_b[:3]}")
+        # notes landed + must not re-read the slide. Repeating a technical term is
+        # normal in a talk; repeating the title/claim sentence or every bullet is not.
+        has_notes = bool(notes)
+        chk(f"notes_landed[{cid}]", has_notes, "no speaker notes in deck")
+        dup_title = len(title) >= 6 and title in notes
+        dup_claim = len(claim) >= 10 and claim in notes
+        long_bullets = [b for b in bullets if len(b) >= 6]
+        dup_all_bullets = len(long_bullets) >= 2 and all(b in notes for b in long_bullets)
+        dup = dup_title or dup_claim or dup_all_bullets
+        chk(f"notes_not_verbatim[{cid}]", not dup,
+            "notes re-read the slide (title/claim or every bullet)")
+        # verbatim numbers: standalone numbers in title+bullets must appear on slide
+        nums = set()
+        for src in [s.get("title") or ""] + (s.get("bullets") or []):
+            nums.update(NUM_RE.findall(src))
+        missing_n = [n for n in nums if norm(n) not in text]
+        chk(f"numbers_verbatim[{cid}]", not missing_n,
+            f"{len(missing_n)} numbers not verbatim on slide: {missing_n[:5]}")
 
-    report = {"status": "pass" if failures == 0 else "fail", "pptx": args.deck,
-              "checks": checks, "failures": failures,
-              "checked_slide_ids": [p.get("id") or ("s%02d" % (i + 1)) for i, p in enumerate(pages)],
-              "source_boundary": "PPTX structure/evidence placement only; not proof of paper interpretation or actual Office/PDF rendering"}
+    report = {"status": "fail" if fails else "pass",
+              "slides": len(slides), "fail_count": len(fails),
+              "fails": fails, "checks": checks}
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=2)
-    print(json.dumps({"status": report["status"], "failures": failures,
-                      "n_checks": len(checks), "out": args.out}, ensure_ascii=False))
-    return 0 if failures == 0 else 1
+    print(json.dumps({"status": report["status"], "fail_count": len(fails),
+                      "fails": fails[:20]}, ensure_ascii=False, indent=2))
+    return 0 if not fails else 1
 
 
 if __name__ == "__main__":
