@@ -29,10 +29,12 @@ def set_text(tf, text, size=None, bold=False, lang="zh-CN", word_wrap=True):
             run.font.bold = bold
             # set East Asian font + language for CJK break rules
             try:
+                from pptx.oxml.ns import qn
                 rPr = run._r.get_or_add_rPr()
                 rPr.set("lang", lang)
-                ea = rPr.makeelement("{http://schemas.openxmlformats.org/drawingml/2006/main}ea",
-                                     {"typeface": "Microsoft YaHei"})
+                for old in rPr.findall(qn("a:ea")):
+                    rPr.remove(old)
+                ea = rPr.makeelement(qn("a:ea"), {"typeface": "Microsoft YaHei"})
                 rPr.append(ea)
             except Exception:
                 pass
@@ -92,10 +94,12 @@ def fill_placeholders(slide, title, bullets, body_max=16, subtitle=None):
         t = str(ph.placeholder_format.type)
         try:
             if ph == slide.shapes.title or "TITLE" in t:
-                set_text(ph.text_frame, title, size=24, bold=True)
+                # keep the template's own type size: a placeholder inherits it from
+                # the layout, and forcing 24pt would silently shrink a 32pt design
+                set_text(ph.text_frame, title, size=None, bold=True)
                 title_ok = True
             elif "BODY" in t or "SUBTITLE" in t or "OBJECT" in t:
-                set_text(ph.text_frame, body_text, size=body_max)
+                set_text(ph.text_frame, body_text, size=None)
                 body_ok = True
         except Exception:
             continue
@@ -152,7 +156,7 @@ def add_notes(slide, notes):
         pass
 
 
-def replace_text_in_shapes(slide, title, bullets, figure_path):
+def replace_text_in_shapes(slide, title, bullets, figure_path, figure_caption=None):
     """For a stencil slide: replace text in existing shapes; return picture added."""
     texts = list(slide.shapes)
     # first text shape = title candidate, subsequent = body
@@ -160,19 +164,90 @@ def replace_text_in_shapes(slide, title, bullets, figure_path):
     added_pic = None
     if text_shapes:
         title_shape = text_shapes[0]
-        set_text(title_shape.text_frame, title, size=24, bold=True)
+        set_text(title_shape.text_frame, title, size=None, bold=True)
     if len(text_shapes) > 1 and bullets:
-        set_text(text_shapes[1].text_frame, "\n".join("• " + b for b in bullets), size=16)
+        set_text(text_shapes[1].text_frame, "\n".join(bullets), size=None)
     elif bullets:
         # single text shape: title + bullets
         tf = text_shapes[0].text_frame
         tf.text = title
         p = tf.add_paragraph()
-        p.text = "\n".join("• " + b for b in bullets)
+        p.text = "\n".join(bullets)
     if figure_path and os.path.isfile(figure_path):
         # place figure in right 56% of the safe box (44:56 text/figure split)
-        added_pic = add_picture_contain(slide, figure_path, 0.46, 0.16, 0.48, 0.70)
+        added_pic = add_picture_contain(slide, figure_path, 0.46, 0.16, 0.48, 0.62)
+        cap = (figure_caption or "").strip()
+        if cap:
+            # the caption sits between the figure and the footer band
+            from pptx.util import Inches
+            tb = slide.shapes.add_textbox(Inches(0.46), Inches(0.80), Inches(0.48), Inches(0.10))
+            set_text(tb.text_frame, cap, size=10)
     return added_pic
+
+
+def figure_caption(plan, slide_spec, idx):
+    """Build '图N + 原题名 + 原文第N页' so a stencil figure page stays checkable."""
+    fig = slide_spec.get("figure") or {}
+    if not fig:
+        return None
+    ref = fig.get("ref_id")
+    cap = fig.get("caption")
+    page = fig.get("page")
+    parts = [p for p in (ref, cap) if p]
+    if page:
+        parts.append(f"原文第 {page} 页")
+    return " · ".join(parts) if parts else None
+
+
+def drop_all_slides(prs):
+    """Remove every slide *and* its relationship, so the old part is not serialized.
+
+    Removing only the sldId entry leaves the part in the package; saving then writes
+    slide1.xml.rels twice (python-pptx warns 'Duplicate name'), which can corrupt the
+    file in PowerPoint.
+    """
+    try:
+        from pptx.oxml.ns import qn
+        xml_slides = prs.slides._sldIdLst
+        for sld_id in list(xml_slides):
+            r_id = sld_id.get(qn("r:id"))
+            if r_id:
+                try:
+                    prs.part.drop_rel(r_id)
+                except Exception:
+                    pass
+            xml_slides.remove(sld_id)
+    except Exception:
+        pass
+
+
+R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+
+def rebind_rels(new_slide, source_slide, elements):
+    """Point copied r:embed / r:link attributes at relationships of the NEW slide.
+
+    A deep-copied <p:pic r:embed="rId2"> still refers to the source slide's rId; the
+    new slide has no such relationship, so the picture would be broken on open.
+    """
+    for el in elements:
+        for node in el.iter():
+            for attr in list(node.attrib):
+                if not attr.startswith("{" + R_NS + "}"):
+                    continue
+                old_id = node.attrib[attr]
+                try:
+                    rel = source_slide.part.rels[old_id]
+                except Exception:
+                    continue
+                try:
+                    if rel.is_external:
+                        new_id = new_slide.part.relate_to(rel.target_ref, rel.reltype, is_external=True)
+                    else:
+                        new_id = new_slide.part.relate_to(rel.target_part, rel.reltype)
+                    node.attrib[attr] = new_id
+                except Exception:
+                    continue
 
 
 def main():
@@ -194,21 +269,19 @@ def main():
 
     # skeleton: drop sample slides
     if template_kind == "skeleton" and args.template:
-        xml_slides = prs.slides._sldIdLst
-        for sld in list(xml_slides):
-            xml_slides.remove(sld)
+        drop_all_slides(prs)
 
     # manual: capture the first sample slide's shapes as a stencil, then clear
     # all sample slides so the rebuilt deck has exactly the plan's page count.
     stencil_layout = None
     stencil_shapes = []
+    stencil_source = None
     if template_kind == "manual":
         src = list(prs.slides)[0]
         stencil_layout = src.slide_layout
         stencil_shapes = [copy.deepcopy(sh._element) for sh in src.shapes]
-        xml_slides = prs.slides._sldIdLst
-        for sld in list(xml_slides):
-            xml_slides.remove(sld)
+        stencil_source = src
+        drop_all_slides(prs)
 
     evidence_map = []
     inheritance = []
@@ -226,7 +299,10 @@ def main():
                 shp._element.getparent().remove(shp._element)
             for el in stencil_shapes:
                 slide.shapes._spTree.append(copy.deepcopy(el))
-            replace_text_in_shapes(slide, title, bullets, fig_path)
+            if stencil_source is not None:
+                rebind_rels(slide, stencil_source, stencil_shapes)
+            replace_text_in_shapes(slide, title, bullets, fig_path,
+                                   figure_caption=figure_caption(plan, s, i))
             stencil_flag = True
         else:
             role = (s.get("role") or "").lower()
@@ -240,16 +316,13 @@ def main():
                 add_manual_textbox(slide, title, bullets, 0.06, 0.16, 0.88, 0.66)
             stencil_flag = False
 
-        # figure (skeleton slides): right column with caption
+        # figure (skeleton slides): right column, caption below it (figure N + caption + page)
         if fig_path and os.path.isfile(fig_path) and not stencil_flag:
             add_picture_contain(slide, fig_path, 0.56, 0.20, 0.38, 0.55)
-            cap = fig.get("caption")
+            cap = figure_caption(plan, s, i)
             if cap:
-                tb = slide.shapes.add_textbox(
-                    __import__("pptx.util", fromlist=["Inches"]).Inches(0.56),
-                    __import__("pptx.util", fromlist=["Inches"]).Inches(0.76),
-                    __import__("pptx.util", fromlist=["Inches"]).Inches(0.38),
-                    __import__("pptx.util", fromlist=["Inches"]).Inches(0.14))
+                from pptx.util import Inches
+                tb = slide.shapes.add_textbox(Inches(0.56), Inches(0.77), Inches(0.38), Inches(0.12))
                 set_text(tb.text_frame, cap, size=10)
 
         add_notes(slide, s.get("notes") or {})
