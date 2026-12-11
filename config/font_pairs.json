@@ -1,0 +1,6 @@
+{
+  "latin": ["Calibri", "Arial", "Liberation Sans", "DejaVu Sans"],
+  "cjk": ["Microsoft YaHei", "SimSun", "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei"],
+  "measurement_font_fallback": "DejaVu Sans",
+  "note": "Measurement uses real font files via Pillow when available; on failure it degrades to a per-character estimate and records measurement_font_missing."
+}
