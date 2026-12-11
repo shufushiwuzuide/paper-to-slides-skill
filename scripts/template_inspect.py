@@ -35,6 +35,57 @@ def _is_decorative(sh):
         return False
 
 
+def read_theme_fonts(prs):
+    """Read the theme's major/minor Latin and East-Asian typefaces (real values)."""
+    fonts = {"major_latin": None, "minor_latin": None,
+             "major_ea": None, "minor_ea": None}
+    try:
+        import zipfile
+        import xml.etree.ElementTree as ET
+        part = None
+        for rel in prs.slide_masters[0].part.rels.values():
+            if str(rel.reltype).endswith("/theme"):
+                part = rel.target_part
+                break
+        if part is None:
+            return fonts
+        root = ET.fromstring(part.blob)
+        ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
+        for scheme in root.iter("{http://schemas.openxmlformats.org/drawingml/2006/main}fontScheme"):
+            for kind in ("majorFont", "minorFont"):
+                el = scheme.find(f"a:{kind}", ns)
+                if el is None:
+                    continue
+                latin = el.find("a:latin", ns)
+                ea = el.find("a:ea", ns)
+                if latin is not None and latin.get("typeface"):
+                    fonts[f"{kind[:-4]}_latin"] = latin.get("typeface")
+                if ea is not None and ea.get("typeface"):
+                    fonts[f"{kind[:-4]}_ea"] = ea.get("typeface")
+    except Exception as e:  # noqa: BLE001
+        fonts["error"] = f"{type(e).__name__}: {e}"
+    return fonts
+
+
+def installed_font_names():
+    """Best-effort list of installed font files' names (fc-list on Linux, registry-free
+    directory scan on Windows). Used only to warn, never to change the design."""
+    names = set()
+    try:
+        import glob
+        for d in (r"C:\Windows\Fonts", os.path.expanduser("~/.fonts"),
+                  "/usr/share/fonts", "/usr/local/share/fonts"):
+            if not os.path.isdir(d):
+                continue
+            for f in glob.glob(os.path.join(d, "**", "*"), recursive=True):
+                base = os.path.basename(f)
+                if base.lower().endswith((".ttf", ".otf", ".ttc")):
+                    names.add(os.path.splitext(base)[0].lower())
+    except Exception:
+        pass
+    return names
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--template", required=True)
@@ -93,6 +144,15 @@ def main():
 
     # safe content box: title placeholder area, with footer band reserved
     safe = {"left": 0.06, "top": 0.16, "right": 0.94, "bottom": 0.88}  # fractions of slide
+    theme_fonts = read_theme_fonts(prs)
+    have = installed_font_names()
+    missing_fonts = []
+    for slot, name in theme_fonts.items():
+        if not isinstance(name, str) or not name:
+            continue
+        # exact file name match is imperfect (families vs files); only warn on no match
+        if have and not any(name.lower().replace(" ", "") in h.replace(" ", "") for h in have):
+            missing_fonts.append({"slot": slot, "font": name})
     profile = {
         "kind": template_kind,
         "slide_size": {"width": slide_w, "height": slide_h},
@@ -100,7 +160,10 @@ def main():
         "masters": masters,
         "existing_slides": existing,
         "safe_content_box": safe,
-        "font_audit": {"note": "run fc-list / inspect theme fonts; latin=Candara-like, CJK=见模板主题"},
+        "font_audit": {"theme_fonts": theme_fonts,
+                       "installed_font_count": len(have),
+                       "missing_from_this_machine": missing_fonts,
+                       "note": "a missing font is reported, never silently replaced in the deck"},
     }
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
