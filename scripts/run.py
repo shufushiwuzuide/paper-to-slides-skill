@@ -193,7 +193,9 @@ def build(args):
     arep = os.path.join(args.out, "audit_report.json")
     r, e = step("audit_render", [py(), os.path.join(HERE, "audit_render.py"),
                                  "--pptx", deck, "--out-dir", args.out,
-                                 "--plan", plan, "--evidence-map", emap, "--out", arep])
+                                 "--plan", plan, "--evidence-map", emap, "--out", arep,
+                                 "--template", template or "",
+                                 "--expected-slides", str(len((load_json(plan) or {}).get("slides") or []))])
     # audit fail is not fatal (render may be unavailable)
 
     # 6. pack result
@@ -207,7 +209,8 @@ def build(args):
            "--version-log", os.path.join(args.out, "version_log.json"),
            "--paper-text", paper_text or "",
            "--toolchain", os.path.join(ingest_dir, "toolchain_report.json"),
-           "--time-budget", arep]
+           "--time-budget", arep,
+           "--paper", paper or "", "--template", template or ""]
     if os.path.isfile(pdf):
         cmd += ["--pdf", pdf]
     r, e = step("pack_result", cmd)
