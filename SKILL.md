@@ -105,17 +105,18 @@ master/layout 不动，原 deck 先做 SHA-256 备份、绝不覆盖；改完自
 必须为 true，否则属交付失败，不得上报「生成成功」。认不出模具页时兜底：首页当封面、
 文字形状最多的一页当正文，避免整套白纸。
 
-### D. 真实渲染与 7 点审计
+### D. 真实渲染与逐项审计
 
 `audit_render.py` 用 **office-renderer**（`soffice --headless --convert-to pdf`）把
-`deck.pptx` 导出 `deck.pdf`，再用 `pdftoppm -png -r 120`（或 pdf-render-tool）出逐页
+`deck.pptx` 导出 `deck.pdf`，再用 `pdftoppm -png -r 120`（或 pdf-render-tool、PyMuPDF）出逐页
 `render/slide-*.png`。**渲染工具不可用时保留 PPTX 并诚实标 `partial`，绝不伪造 PDF/PNG**
-或声称渲染一致。PDF 页数必须等于 PPTX 页数，不一致标 `page_count_mismatch`。
+或声称渲染一致。PDF 页数从产出的 PDF 里**读回**，必须等于 PPTX 页数。
 
-7 点审计（`audit_report.json`）：① 页数/时长预算；② 模板完整（master/版式/页脚保留）；
-③ 越界与重叠几何；④ 可读性/密度/断言式标题；⑤ 数值与证据保真；⑥ 备注反重复；
-⑦ 渲染与字体安全。`fail` 或可行动的 `warn` 都要回 `slide_plan.json` 修，重跑 build 并记
-`revision_log`。**技术文件检查通过不等于汇报科学质量**——最终正确性由评审对照论文判断。
+审计 13 项，逐项写进 `audit_report.json`：页数预算、页数与计划一致、模板版式继承、母版保留、
+形状不出画布、标题不与正文重叠、密度可读（单页要点 ≤6、单条 ≤90 字、标题 ≤70 字）、
+证据保真（`verify_evidence` + `verify_deck` 读回）、备注不复述页面、真实 PDF、逐页 PNG、
+PDF 页数一致。`fail` 回 `slide_plan.json` 修后重跑；`warn` 写进 `uncertainty`。
+**技术文件检查通过不等于汇报科学质量**——最终正确性由评审对照论文判断。
 
 ## result.json 契约
 
@@ -153,7 +154,7 @@ case.json 路径与 SHA-256）+ `uncertainty` + `change_records`。可编辑 PPT
 - `references/storyline.md`：主线弧、断言—证据规则、贡献句判定、证据分类
 - `references/template.md`：骨架/手工模板判定、套版 stencil、安全区、字号阶梯、CJK 字体
 - `references/notes.md`：五段备注 schema、反重复阈值、时长配速
-- `references/contract.md`：result.json 契约、7 点审计门、异常分类
+- `references/contract.md`：result.json 契约、13 项审计门、异常分类
 - `config/layout_rules.json`：字号阶梯、安全区、页脚、页型映射
 - `config/font_pairs.json`：中英字体对与测量回退
 - `examples/README.md`：合成演示（明确标注非官方案例）
