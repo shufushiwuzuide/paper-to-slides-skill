@@ -1,0 +1,16 @@
+{
+  "font_ladder": {
+    "title_min_pt": 22,
+    "body_min_pt": 16,
+    "body_max_pt": 24,
+    "figure_page_max_pt": 20,
+    "caption_pt": 10
+  },
+  "safe_content_box": { "left": 0.06, "top": 0.16, "right": 0.94, "bottom": 0.88 },
+  "footer_band_top": 0.90,
+  "figure_split": { "text": 0.44, "figure": 0.56 },
+  "page_roles": ["title", "problem", "framework", "method", "result", "limitation", "conclusion", "summary"],
+  "max_bullets": 5,
+  "max_claim_cjk_chars": 22,
+  "max_claim_en_words": 15
+}
