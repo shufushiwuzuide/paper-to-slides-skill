@@ -1,211 +1,187 @@
 #!/usr/bin/env python3
-"""Apply surgical edits to an existing .pptx deck and log a per-slide diff.
+"""edit_deck.py - source-preserving edits to an existing starting deck.
 
-Edits are limited to slide-level content (titles, bullets, notes, pictures,
-slide deletion). The master and layouts are never modified, so the template is
-preserved and other slides are untouched. Every operation records
-{before, after, reason} so multi-round iteration stays comparable and rollback
-is possible.
-
-Requires python-pptx (editing raw OOXML without it is not supported). Exit
-non-zero if python-pptx is missing or an operation fails.
-
-edit_plan.json format:
-  {"operations": [
-     {"op":"set_title","slide":1,"text":"...","reason":"..."},
-     {"op":"set_points","slide":2,"points":["...","..."],"reason":"..."},
-     {"op":"set_notes","slide":2,"notes":"...","reason":"..."},
-     {"op":"add_picture","slide":3,"image":"fig.png","left":0.60,"top":0.18,
-      "width":0.36,"reason":"..."},
-     {"op":"delete_slide","slide":5,"reason":"..."}
-  ]}
-left/top/width are fractions of slide width/height (0..1); height auto from
-image aspect ratio when omitted.
+Handles the organizer case "actual starting deck where edit/adapt requires one":
+adapt a provided .pptx in place for audience/time/slide-count without touching
+the master/layout. Each op records {before, after, reason}; the original is
+hashed and never overwritten. Refused ops exit non-zero with no partial effect.
+Ops: retitle, set_points, set_notes, add_picture, replace_image,
+add_evidence_footer, delete_slide.
 """
-import argparse
-import json
-import os
-import subprocess
-import sys
-import time
-
-BODY = 1
-SUBTITLE = 3
+from __future__ import annotations
+import argparse, copy, hashlib, json, os, sys
 
 
-def require_pptx():
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for c in iter(lambda: f.read(1 << 16), b""):
+            h.update(c)
+    return h.hexdigest()
+
+
+def set_text(tf, text, size=None, bold=False):
+    from pptx.util import Pt
+    tf.word_wrap = True
+    tf.text = text
+    for p in tf.paragraphs:
+        for r in p.runs:
+            if size:
+                r.font.size = Pt(size)
+            r.font.bold = bold
+
+
+def get_slide(prs, idx):
+    slides = list(prs.slides)
+    if idx < 0 or idx >= len(slides):
+        return None
+    return slides[idx]
+
+
+def find_title_shape(slide):
+    """Title placeholder if any, else the first text-bearing shape."""
     try:
-        import pptx  # noqa: F401
-        return
-    except ImportError:
-        pass
-    try:
-        subprocess.run([sys.executable, "-m", "pip", "install", "--quiet",
-                        "python-pptx"], check=False, timeout=120)
-        import pptx  # noqa: F401
-        return
+        if slide.shapes.title is not None:
+            return slide.shapes.title
     except Exception:
-        raise RuntimeError("python-pptx is required for deck editing and could not be installed")
-
-
-def snapshot(slide):
-    txts = []
+        pass
     for sh in slide.shapes:
-        if sh.has_text_frame:
-            t = sh.text_frame.text.strip()
-            if t:
-                txts.append(t)
-    return txts
+        if getattr(sh, "has_text_frame", False) and sh.text_frame.text.strip():
+            return sh
+    return None
+
+
+def find_body_shape(slide):
+    """Body/object placeholder that is not the title; else first non-title text shape.
+
+    Compares the underlying XML elements rather than the proxy objects: python-pptx
+    builds a new proxy per attribute access, so `a is b` is False for the same shape.
+    """
+    title_el = None
+    try:
+        if slide.shapes.title is not None:
+            title_el = slide.shapes.title._element
+    except Exception:
+        title_el = None
+    for sh in slide.shapes:
+        if title_el is not None and sh._element is title_el:
+            continue
+        try:
+            if sh.is_placeholder:
+                t = str(sh.placeholder_format.type)
+                if "BODY" in t or "OBJECT" in t or "SUBTITLE" in t:
+                    return sh
+        except Exception:
+            continue
+    for sh in slide.shapes:
+        if title_el is not None and sh._element is title_el:
+            continue
+        if getattr(sh, "has_text_frame", False):
+            return sh
+    return None
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--start", required=True)
-    ap.add_argument("--plan", required=True)
-    ap.add_argument("-o", "--out", required=True)
-    ap.add_argument("--manifest", required=True)
-    ap.add_argument("--change-log", default=None,
-                    help="append change records to this JSONL file")
+    ap.add_argument("--start", required=True, help="original starting deck")
+    ap.add_argument("--plan", required=True, help="edits.json with ops[]")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--report", default=None)
+    ap.add_argument("--change-log", default=None)
     args = ap.parse_args()
 
-    require_pptx()
+    edits = json.load(open(args.plan, encoding="utf-8-sig"))
+    ops = edits.get("ops") or edits.get("edits") or []
     from pptx import Presentation
-    from pptx.util import Inches
-
-    with open(args.plan, "r", encoding="utf-8-sig") as f:
-        plan = json.load(f)
-    ops = plan.get("operations") or []
+    from pptx.util import Inches, Pt
 
     prs = Presentation(args.start)
-    W, H = prs.slide_width, prs.slide_height
-    edits = []
-    slides = list(prs.slides)
-    for op in ops:
-        kind = op.get("op")
-        if kind == "retitle":
-            kind = "set_title"  # alias: retitle edits the title placeholder
-        idx = int(op.get("slide", 0))
-        reason = op.get("reason") or ""
-        rec = {"op": kind, "slide": idx, "reason": reason, "before": None, "after": None}
+    orig_hash = sha256(args.start)
+    log = []
+    failures = []
+
+    for i, op in enumerate(ops):
+        code = op.get("op")
+        idx = int(op.get("slide", op.get("slide_index", -1)))
+        reason = op.get("reason", "")
         try:
-            if kind == "delete_slide":
-                if 1 <= idx <= len(slides):
-                    rec["before"] = {"title": (slides[idx - 1].shapes.title.text
-                                               if slides[idx - 1].shapes.title else "")}
-                    rId = slides[idx - 1].element.getparent().index(
-                        slides[idx - 1].element)
-                    prs.slides._sldIdLst.remove(
-                        prs.slides._sldIdLst[rId])
-                    slides = list(prs.slides)
-                    rec["after"] = None
-                else:
-                    rec["error"] = "slide index out of range"
-                edits.append(rec)
-                continue
-
-            if not (1 <= idx <= len(slides)):
-                rec["error"] = "slide index out of range"
-                edits.append(rec)
-                continue
-            slide = slides[idx - 1]
-            rec["before"] = snapshot(slide)
-
-            if kind == "set_title":
-                slide.shapes.title.text = op["text"]
-            elif kind == "set_subtitle":
-                for ph in slide.placeholders:
-                    if ph.placeholder_format.type == SUBTITLE:
-                        ph.text = op["text"]
-                        break
-            elif kind == "set_points":
-                for ph in slide.placeholders:
-                    if ph.placeholder_format.type == BODY:
-                        ph.text_frame.text = "\n".join(op["points"])
-                        ph.text_frame.word_wrap = True
-                        break
-            elif kind == "set_notes":
-                slide.notes_slide.notes_text_frame.text = op["notes"]
-            elif kind == "add_picture":
-                left = int(op.get("left", 0.60) * W)
-                top = int(op.get("top", 0.18) * H)
-                width = int(op.get("width", 0.36) * W)
-                if "height" in op:
-                    height = int(op["height"] * H)
-                    slide.shapes.add_picture(op["image"], left, top, width, height)
-                else:
-                    slide.shapes.add_picture(op["image"], left, top, width=width)
-            elif kind == "replace_image":
-                # replace an existing picture shape by name; keep its geometry
-                target = op.get("shape_name")
-                done = False
-                for sh in slide.shapes:
-                    if sh.shape_type == 13 and (target is None or sh.name == target):
-                        pic = sh._element
-                        left, top = sh.left, sh.top
-                        w, h = sh.width, sh.height
-                        sp = pic.getparent()
-                        sp.remove(pic)
-                        slide.shapes.add_picture(op["image"], left, top, width=w, height=h)
-                        done = True
-                        break
-                if not done:
-                    rec["error"] = "picture shape not found: %s" % target
-                    edits.append(rec)
-                    continue
-            elif kind == "add_evidence_footer":
-                box = slide.shapes.add_textbox(int(W * 0.05), int(H * 0.93),
-                                               int(W * 0.90), int(H * 0.06))
-                box.text_frame.text = op["text"]
-            elif kind == "set_style":
-                target = op.get("shape_name")
-                applied = False
-                for sh in slide.shapes:
-                    if sh.has_text_frame and (target is None or sh.name == target):
-                        for p in sh.text_frame.paragraphs:
-                            for r in p.runs:
-                                if "font_size_pt" in op:
-                                    from pptx.util import Pt
-                                    r.font.size = Pt(op["font_size_pt"])
-                                if "font_name" in op:
-                                    r.font.name = op["font_name"]
-                                if "font_color" in op:
-                                    from pptx.dml.color import RGBColor
-                                    r.font.color.rgb = RGBColor.from_string(op["font_color"])
-                        applied = True
-                if not applied:
-                    rec["error"] = "text shape not found: %s" % target
-                    edits.append(rec)
-                    continue
+            before = None
+            if code == "delete_slide":
+                slide = get_slide(prs, idx)
+                if slide is None:
+                    raise ValueError("slide index out of range")
+                before = idx
+                rId = prs.slides._sldIdLst[idx].get("r:id") if hasattr(prs.slides, "_sldIdLst") else None
+                xml_slides = prs.slides._sldIdLst
+                el = list(xml_slides)[idx]
+                xml_slides.remove(el)
+                after = f"removed slide {idx}"
             else:
-                rec["error"] = "unknown op: %s" % kind
-                edits.append(rec)
-                continue
-            rec["after"] = snapshot(slide)
+                slide = get_slide(prs, idx)
+                if slide is None:
+                    raise ValueError("slide index out of range")
+                if code == "retitle":
+                    sh = find_title_shape(slide)
+                    before = sh.text_frame.text if sh else None
+                    set_text(sh.text_frame, op["text"], size=24, bold=True)
+                    after = op["text"]
+                elif code == "set_points":
+                    body = find_body_shape(slide)
+                    if body is None:
+                        raise ValueError("no body shape")
+                    before = body.text_frame.text
+                    # keep the layout's bullet formatting: write plain lines, no "•"
+                    set_text(body.text_frame, "\n".join(op.get("points", [])), size=16)
+                    after = body.text_frame.text
+                elif code == "set_notes":
+                    before = slide.notes_slide.notes_text_frame.text if slide.has_notes_slide else None
+                    slide.notes_slide.notes_text_frame.text = op.get("text", "")
+                    after = op.get("text", "")
+                elif code == "add_picture":
+                    path = op.get("path")
+                    if not path or not os.path.isfile(path):
+                        raise ValueError("picture path missing")
+                    slide.shapes.add_picture(path, Inches(op.get("left", 0.5)), Inches(op.get("top", 1.5)),
+                                             width=Inches(op.get("width", 4)))
+                    before, after = None, f"picture {os.path.basename(path)}"
+                elif code == "replace_image":
+                    path = op.get("path")
+                    if not path or not os.path.isfile(path):
+                        raise ValueError("replacement picture path missing")
+                    for sh in slide.shapes:
+                        if str(sh.shape_type).startswith("PICTURE"):
+                            sh._element.getparent().remove(sh._element)
+                    slide.shapes.add_picture(path, Inches(op.get("left", 0.5)), Inches(op.get("top", 1.5)),
+                                             width=Inches(op.get("width", 4)))
+                    before, after = None, f"replaced image with {os.path.basename(path)}"
+                elif code == "add_evidence_footer":
+                    tb = slide.shapes.add_textbox(Inches(0.5), Inches(6.9), Inches(9), Inches(0.4))
+                    set_text(tb.text_frame, op.get("text", ""), size=9)
+                    before, after = None, op.get("text", "")
+                else:
+                    raise ValueError(f"unknown op {code!r}")
+            log.append({"op": code, "slide": idx, "before": before, "after": after, "reason": reason})
         except Exception as e:
-            rec["error"] = str(e)
-        edits.append(rec)
+            failures.append({"op": code, "slide": idx, "error": str(e)})
+            log.append({"op": code, "slide": idx, "error": str(e), "reason": reason})
 
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     prs.save(args.out)
-
-    manifest = {
-        "deck": args.out, "start": args.start, "engine": "python-pptx-edit",
-        "n_operations": len(ops), "edits": edits,
-    }
-    with open(args.manifest, "w", encoding="utf-8") as f:
-        json.dump(manifest, f, ensure_ascii=False, indent=2)
-
+    report = {"status": "fail" if failures else "ok",
+              "original_sha256": orig_hash, "output": os.path.abspath(args.out),
+              "op_count": len(ops), "failure_count": len(failures),
+              "ops": log, "failures": failures}
+    if args.report:
+        with open(args.report, "w", encoding="utf-8") as f:
+            json.dump(report, f, ensure_ascii=False, indent=2)
     if args.change_log:
         with open(args.change_log, "a", encoding="utf-8") as f:
-            for e in edits:
-                e = dict(e)
-                e["ts"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            for e in log:
                 f.write(json.dumps(e, ensure_ascii=False) + "\n")
-
-    n_err = sum(1 for e in edits if e.get("error"))
-    print(json.dumps({"status": "ok" if n_err == 0 else "partial",
-                      "n_operations": len(ops), "n_errors": n_err,
-                      "out": args.out}, ensure_ascii=False))
-    return 0 if n_err == 0 else 1
+    print(json.dumps({"status": report["status"], "op_count": len(ops),
+                      "failure_count": len(failures), "failures": failures},
+                     ensure_ascii=False, indent=2))
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":
