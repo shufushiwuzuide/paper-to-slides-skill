@@ -109,6 +109,13 @@ python3 "$SKILL/scripts/edit_deck.py" --start <起始deck> --plan /app/work/edit
   --change-log /app/work/change_log.jsonl
 ```
 
+## 依赖
+
+- 必需：Python 3.9+ 标准库（建模、校验、最小 PPTX 构建全在此范围）。
+- 建议：`python-pptx==1.0.2`（含 Pillow）。`build_deck.py` 检测缺失时自动 `pip install python-pptx`，也可手动
+  `python -m pip install python-pptx==1.0.2`；仍缺则退回纯标准库最小 PPTX 并记 limitation。
+- 渲染：LibreOffice headless（`soffice`）+ `pdftoppm`（poppler）。缺时记 limitation、`status: partial`，仍交付 PPTX。
+
 ## 失败处理
 
 | 情况 | 处置 |
