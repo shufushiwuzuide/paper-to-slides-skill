@@ -41,9 +41,15 @@ def main():
     args = ap.parse_args()
 
     case = {}
-    if os.path.isfile(args.case):
-        with open(args.case, "r", encoding="utf-8-sig") as f:
-            case = json.load(f)
+    input_problem = None
+    if not os.path.isfile(args.case):
+        input_problem = f"input case file not found at {args.case}"
+    else:
+        try:
+            with open(args.case, "r", encoding="utf-8-sig") as f:
+                case = json.load(f)
+        except (OSError, ValueError) as e:
+            input_problem = f"case file {args.case} unreadable: {type(e).__name__}: {e}"
 
     case_id = find_case_id(case)
     key, contract = find_contract(case)
@@ -61,9 +67,13 @@ def main():
             for name, spec in contract.items():
                 if name not in result:
                     result[name] = spec
+    # 三类不确定性分别说明：material_missing / cannot_judge / run_failed
+    if input_problem:
+        result["uncertainty"].append({"category": "material_missing", "note": input_problem})
     if case_id is None:
         result["uncertainty"].append(
-            "no explicit case_id/caseId/id in case.json; set case_id:null rather than fabricating one")
+            {"category": "material_missing",
+             "note": "no explicit case_id/caseId/id in case.json; set case_id:null rather than fabricating one"})
         result["case_id"] = None
 
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
